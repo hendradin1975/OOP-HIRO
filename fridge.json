@@ -1,0 +1,40 @@
+[
+  {
+    "category": "Other",
+    "name": "Nasi Nasgor",
+    "added_on": "2026-12-04",
+    "shelf_days": 3
+  },
+  {
+    "category": "Other",
+    "name": "Donat",
+    "added_on": "2026-12-04",
+    "shelf_days": 7
+  },
+  {
+    "category": "Dairy",
+    "name": "Susu",
+    "added_on": "2026-12-04",
+    "shelf_days": 5,
+    "printed_expiry": "2026-12-25",
+    "opened_on": null
+  },
+  {
+    "category": "Vegetable",
+    "name": "Kangkung Chef",
+    "added_on": "2026-12-04",
+    "shelf_days": 5
+  },
+  {
+    "category": "Fruit",
+    "name": "Kuldi",
+    "added_on": "2026-12-04",
+    "shelf_days": 7
+  },
+  {
+    "category": "Spice",
+    "name": "Merica",
+    "added_on": "2026-12-04",
+    "shelf_days": 180
+  }
+]

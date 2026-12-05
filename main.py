@@ -6,9 +6,9 @@ import storage
 from models import CATEGORIES, Dairy, Other
 
 # Nilai dari desain Figma bisa dipindah ke sini
-WARNA_MERAH = "#FFCDD2"
-WARNA_KUNING = "#FFECB3"
-WARNA_HIJAU = "#C8E6C9"
+WARNA_MERAH = "#412C2E"
+WARNA_KUNING = "#413E36"
+WARNA_HIJAU = "#132F14"
 
 
 def warna_untuk(days_left):
