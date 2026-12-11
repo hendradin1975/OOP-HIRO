@@ -1,4 +1,5 @@
 import flet as ft
+import flet_notifications as ftn
 from datetime import date, datetime, timedelta
 
 import storage
@@ -26,6 +27,28 @@ def days_text(days):
     return f"{days} day{'s' if days != 1 else ''} left"
 
 
+def build_notification_copy(item):
+    days = item.days_left()
+    name = item.name.lower()
+    if days < 0:
+        d = -days
+        unit = "day" if d == 1 else "days"
+        return (
+            f"Your {name} expired {d} {unit} ago",
+            "Check the back of the fridge before it goes bad",
+        )
+    if days == 0:
+        return (
+            f"Your {name} expires today",
+            "Don't let it hide in the back of the fridge",
+        )
+    unit = "day" if days == 1 else "days"
+    return (
+        f"Your {name} will expire in {days} {unit}",
+        "Don't let it hide in the back of the fridge",
+    )
+
+
 def status_style(days):
     """Mengembalikan (kata status, warna latar badge, warna teks badge)."""
     if days < 0:
@@ -51,7 +74,7 @@ def category_icon(category, size=40):
     )
 
 
-def main(page: ft.Page):
+async def main(page: ft.Page):
     page.title = "EatMeFirst"
     page.theme_mode = ft.ThemeMode.LIGHT
     page.bgcolor = BG
@@ -63,6 +86,21 @@ def main(page: ft.Page):
     page.theme = ft.Theme(font_family="Outfit")
     page.window.width = 360
     page.window.height = 800
+
+    # ---------- setup notifikasi HP ----------
+    notifications = ftn.Notifications()
+    page.services.append(notifications)
+
+    notif_state = {
+        "granted": False,
+        "last_key": None,
+    }
+
+    try:
+        notif_state["granted"] = await notifications.request_permissions()
+    except Exception as ex:
+        print("Izin notifikasi gagal diminta:", ex)
+        notif_state["granted"] = False
 
     def app_text(
         value,
@@ -194,6 +232,37 @@ def main(page: ft.Page):
         "fridge_category": None,
         "editing": None,
     }
+
+    async def notify_expiring_items(force=False):
+        if not notif_state["granted"]:
+            return
+
+        items = fridge.eat_first()
+        # Ambil item yang akan kedaluwarsa (0 sampai EXPIRING_WITHIN_DAYS hari)
+        # atau jika tidak ada, ambil yang sudah expired sebagai fallback
+        soon = [i for i in items if 0 <= i.days_left() <= EXPIRING_WITHIN_DAYS]
+        expired = [i for i in items if i.days_left() < 0]
+
+        candidates = soon if soon else expired
+        if not candidates:
+            return
+
+        target = candidates[0]
+        current_key = f"{target.name}|{target.category}|{target.days_left()}"
+        if not force and notif_state["last_key"] == current_key:
+            return
+
+        notif_state["last_key"] = current_key
+        title_text, sub_text = build_notification_copy(target)
+        try:
+            await notifications.show(
+                id=1,
+                title=f"EatMeFirst! · {title_text}",
+                body=sub_text,
+                payload=target.name,
+            )
+        except Exception as ex:
+            print("Gagal menampilkan notifikasi:", ex)
 
     # ---------- fungsi bantu ----------
     def persist():
@@ -498,6 +567,7 @@ def main(page: ft.Page):
         persist()
         close_sheet()
         refresh()
+        page.run_task(notify_expiring_items, True)
 
     sheet = ft.Container(
         visible=False,
@@ -621,6 +691,7 @@ def main(page: ft.Page):
         persist()
         close_edit()
         refresh()
+        page.run_task(notify_expiring_items, True)
 
     edit_sheet = ft.Container(
         visible=False,
@@ -679,7 +750,7 @@ def main(page: ft.Page):
         ),
     )
 
-# ---------- menggambar ulang layar dari data ----------
+    # ---------- menggambar ulang layar dari data ----------
     def refresh():
         items = fridge.eat_first()
 
@@ -769,5 +840,7 @@ def main(page: ft.Page):
     )
     page.add(ft.SafeArea(root, expand=True))
     refresh()
+    page.run_task(notify_expiring_items, False)
+
 
 ft.run(main, assets_dir="assets")
