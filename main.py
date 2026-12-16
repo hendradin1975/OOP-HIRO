@@ -293,8 +293,25 @@ async def main(page: ft.Page):
         candidates = expired if expired else soon
         return candidates[0] if candidates else None
 
+    # Pick exact timing when Android allows it, otherwise fall back to inexact timing.
+    # Exact alarms need the SCHEDULE_EXACT_ALARM permission, which Android 14+ keeps
+    # OFF until the user enables it; scheduling in an exact mode without it fails,
+    # so before this fix no reminder was ever scheduled. Inexact mode needs no
+    # special access and may only arrive a few minutes late.
+    async def pick_schedule_mode(ask_user=False):
+        try:
+            allowed = await notifications.can_schedule_exact_alarms()
+            if not allowed and ask_user:
+                allowed = await notifications.request_exact_alarm_permission()
+        except Exception as ex:
+            print("Exact alarm check failed:", ex)
+            allowed = False
+        if allowed:
+            return ftn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE
+        return ftn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE
+
     # Helper to schedule a single DAILY reminder slot (notif_id: 1 or 2)
-    async def _schedule_single_slot(notif_id, hour, minute, target):
+    async def _schedule_single_slot(notif_id, hour, minute, target, schedule_mode):
         now = datetime.now().astimezone()
         scheduled_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if scheduled_dt <= now:
@@ -310,8 +327,7 @@ async def main(page: ft.Page):
             payload=target.name,
             options=high_priority_notif_options(),
             match_components=ftn.DateTimeComponents.REPEAT_DAILY,
-            # Ubah ke EXACT_ALLOW_WHILE_IDLE
-            schedule_mode=ftn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE,
+            schedule_mode=schedule_mode,
         )
         return scheduled_dt
 
@@ -351,6 +367,8 @@ async def main(page: ft.Page):
             return
 
         scheduled_times = []
+        # Only open the exact-alarm settings screen when the user saves settings
+        schedule_mode = await pick_schedule_mode(ask_user=show_feedback)
 
         try:
             if enabled_1:
@@ -359,6 +377,7 @@ async def main(page: ft.Page):
                     int(app_settings.get("notif_hour_1", 8)),
                     int(app_settings.get("notif_minute_1", 0)),
                     target,
+                    schedule_mode,
                 )
                 scheduled_times.append(dt1.strftime("%H:%M"))
 
@@ -368,6 +387,7 @@ async def main(page: ft.Page):
                     int(app_settings.get("notif_hour_2", 18)),
                     int(app_settings.get("notif_minute_2", 0)),
                     target,
+                    schedule_mode,
                 )
                 scheduled_times.append(dt2.strftime("%H:%M"))
 
