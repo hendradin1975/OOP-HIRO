@@ -1,0 +1,11 @@
+[tool.flet.android]
+orientation = "portrait"
+adaptive_icon_background = "#F5F7F5"
+
+[tool.flet.android.permission]
+"android.permission.POST_NOTIFICATIONS" = true
+"android.permission.RECEIVE_BOOT_COMPLETED" = true
+"android.permission.SCHEDULE_EXACT_ALARM" = true
+
+[tool.flet.icons]
+android = "assets/icon.png"
