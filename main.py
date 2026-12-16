@@ -1,25 +1,26 @@
-import inspect
+# Import standard utilities, Flet UI, and notification plugin
+from datetime import date, datetime, time, timedelta
 import flet as ft
 import flet_notifications as ftn
-from datetime import date, datetime, time, timedelta
-
 import storage
 from models import CATEGORIES, Dairy
 
-PRIMARY = "#526B3D"
-BG = "#F5F1E6"
-SURFACE = "#FFFEFA"
-TEXT = "#283326"
-TEXT_SECONDARY = "#727968"
-CHIP_BG = "#E9E4D5"
-WARNING = "#E3A04A"
-FAILURE = "#C66A55"
+# Define app identity, color palette, alert window, and notification channel ID
+APP_NAME = "EatWise"
 
-# Tab "Expiring" menampilkan bahan dengan sisa hari <= angka ini.
+PRIMARY = "#22A06B"
+BG = "#E0E9E3"
+SURFACE = "#FFFFFF"
+TEXT = "#17332A"
+TEXT_SECONDARY = "#4F6359"
+CHIP_BG = "#D3E3D9"
+WARNING = "#F59E0B"
+FAILURE = "#E5484D"
+
 EXPIRING_WITHIN_DAYS = 7
-CHANNEL_ID = "eatmefirst_urgent_v3"
+CHANNEL_ID = "eatwise_urgent_v1"
 
-
+# Format remaining days into a short readable label
 def days_text(days):
     if days < 0:
         n = -days
@@ -29,6 +30,7 @@ def days_text(days):
     return f"{days} day{'s' if days != 1 else ''} left"
 
 
+# Build notification title and message based on the item's expiry date
 def build_notification_copy(item):
     days = item.days_left()
     name = item.name.lower()
@@ -50,19 +52,16 @@ def build_notification_copy(item):
         "Don't let it hide in the back of the fridge",
     )
 
-
+# Pick status label and badge colors from remaining days
 def status_style(days):
-    """Mengembalikan (kata status, warna latar badge, warna teks badge)."""
     if days < 0:
         return "Expired", FAILURE, ft.Colors.WHITE
     if days <= 3:
-        return "Use soon", WARNING, ft.Colors.WHITE
+        return "Use soon", WARNING, TEXT
     return "Fresh", PRIMARY, ft.Colors.WHITE
 
-
+# Load category icon image with fallback to "other"
 def category_icon(category, size=40):
-    """Gambar kategori: logo_vegetable.png, logo_fruit.png, dst.
-    Kategori yang tidak punya file memakai logo_other.png."""
     known = {"vegetable", "fruit", "spice", "dairy", "meat", "other"}
     key = category.lower() if category.lower() in known else "other"
     return ft.Container(
@@ -75,18 +74,27 @@ def category_icon(category, size=40):
         ),
     )
 
-
+# Build high-priority Android notification options safely
 def high_priority_notif_options():
-    """Konfigurasi Android agar notifikasi memakai channel MAX/High tanpa error parameter."""
-    valid_params = inspect.signature(ftn.AndroidOptions.__init__).parameters
-    kwargs = {"channel": CHANNEL_ID}
-    if "priority" in valid_params and hasattr(ftn, "AndroidPriority"):
-        kwargs["priority"] = ftn.AndroidPriority.HIGH
-    return ftn.NotificationOptions(android=ftn.AndroidOptions(**kwargs))
+    return ftn.NotificationOptions(
+        android=ftn.AndroidOptions(
+            channel=CHANNEL_ID,
+            priority=ftn.AndroidPriority.HIGH,
+        )
+    )
 
+# Build the appropriate FoodItem subclass instance from category, name, dates, and expiry
+def _build_item(category_name, name, added_on, expiry_date):
+    cls = CATEGORIES[category_name]
+    safe_expiry = max(expiry_date, added_on)
+    if cls is Dairy:
+        return Dairy(name, printed_expiry=safe_expiry, added_on=added_on)
+    return cls(name, added_on=added_on, shelf_days=(safe_expiry - added_on).days)
 
+# Main mobile app entry point
 async def main(page: ft.Page):
-    page.title = "EatMeFirst"
+    # Set basic page theme, background, and custom fonts
+    page.title = APP_NAME
     page.theme_mode = ft.ThemeMode.LIGHT
     page.bgcolor = BG
     page.padding = 0
@@ -96,50 +104,46 @@ async def main(page: ft.Page):
     }
     page.theme = ft.Theme(font_family="Outfit")
 
-    if page.platform in [
-        ft.PagePlatform.WINDOWS,
-        ft.PagePlatform.MACOS,
-        ft.PagePlatform.LINUX,
-    ]:
-        page.window.width = 360
-        page.window.height = 800
-        page.window.min_width = 360
-        page.window.max_width = 420
-
-    # ---------- setup notifikasi & pengaturan jam ----------
+    # Register local notification service and load saved settings
     notifications = ftn.Notifications()
     page.services.append(notifications)
 
     app_settings = storage.load_settings()
     notif_state = {
         "granted": False,
+        "permission_checked": False,
     }
 
+    # Create high-importance Android notification channel
     async def ensure_notif_channel():
         try:
-            valid_params = inspect.signature(ftn.NotificationChannel.__init__).parameters
-            kwargs = {
-                "id": CHANNEL_ID,
-                "name": "EatMeFirst Urgent Alerts",
-                "importance": ftn.AndroidImportance.MAX,
-            }
-            if "description" in valid_params:
-                kwargs["description"] = "Notifications for expiring fridge items"
-            if "play_sound" in valid_params:
-                kwargs["play_sound"] = True
-            if "enable_vibration" in valid_params:
-                kwargs["enable_vibration"] = True
-            await notifications.create_channel(ftn.NotificationChannel(**kwargs))
+            await notifications.create_channel(
+                ftn.NotificationChannel(
+                    id=CHANNEL_ID,
+                    name=f"{APP_NAME} Urgent Alerts",
+                    description="Notifications for expiring fridge items",
+                    importance=ftn.AndroidImportance.MAX,
+                    play_sound=True,
+                    enable_vibration=True,
+                )
+            )
         except Exception as ex:
             print("Create channel info:", ex)
 
-    try:
-        notif_state["granted"] = await notifications.request_permissions()
-        await ensure_notif_channel()
-    except Exception as ex:
-        print("Izin notifikasi gagal diminta:", ex)
-        notif_state["granted"] = False
+    # Ask for notification permission once without spamming dialogs
+    async def ensure_permission(prompt_if_unchecked=False):
+        if notif_state["granted"]:
+            return True
+        if not notif_state["permission_checked"] or prompt_if_unchecked:
+            notif_state["permission_checked"] = True
+            try:
+                notif_state["granted"] = bool(await notifications.request_permissions())
+            except Exception as ex:
+                print("Notification permission request failed:", ex)
+                notif_state["granted"] = False
+        return notif_state["granted"]
 
+    # Create styled text using regular or bold Outfit font
     def app_text(
         value,
         size=14,
@@ -167,9 +171,8 @@ async def main(page: ft.Page):
             font_family="OutfitBold" if weight in bold_weights else "Outfit",
         )
 
+    # Reusable date picker control with minus/plus buttons and minimum date limit
     class DateStepper:
-        """Pemilih tanggal: [ -  12/16/2026 (in 5 days)  + ] [kalender]."""
-
         def __init__(self, target_page, min_date=None):
             self.page = target_page
             self.min_date = min_date
@@ -224,6 +227,7 @@ async def main(page: ft.Page):
                 ],
             )
 
+        # Update date label and disable minus button when reaching min_date
         def _render(self):
             diff = (self.value - date.today()).days
             if diff == 0:
@@ -242,6 +246,7 @@ async def main(page: ft.Page):
             self.minus_btn.disabled = at_min
             self.minus_btn.icon_color = TEXT_SECONDARY if at_min else PRIMARY
 
+        # Clamp selected date so it never goes earlier than min_date
         def set_value(self, new_date):
             if self.min_date is not None:
                 new_date = max(new_date, self.min_date)
@@ -249,9 +254,11 @@ async def main(page: ft.Page):
             self._render()
             self.page.update()
 
+        # Move selected date backward or forward by a number of days
         def step(self, days):
             self.set_value(self.value + timedelta(days=days))
 
+        # Open native calendar dialog starting from min_date
         def open_calendar(self):
             def on_pick(e):
                 picked = e.control.value
@@ -259,7 +266,7 @@ async def main(page: ft.Page):
                     self.set_value(picked.date() if isinstance(picked, datetime) else picked)
 
             midnight = datetime.min.time()
-            start_date = self.min_date or (date.today() - timedelta(days=3650))
+            start_date = self.min_date or date.today()
             picker = ft.DatePicker(
                 value=datetime.combine(self.value, midnight),
                 first_date=datetime.combine(start_date, midnight),
@@ -268,40 +275,66 @@ async def main(page: ft.Page):
             )
             self.page.show_dialog(picker)
 
+    # Load fridge data and initialize UI state
     fridge = storage.load()
     state = {
         "tab": "expiring",
         "category": None,
         "fridge_category": None,
         "editing": None,
+        "expired_open": False,
     }
 
+    # Pick the most urgent item matching the Expiring tab order (expired first, then soon)
     def get_most_urgent_item():
         items = fridge.eat_first()
-        soon = [i for i in items if 0 <= i.days_left() <= EXPIRING_WITHIN_DAYS]
         expired = [i for i in items if i.days_left() < 0]
-        candidates = soon if soon else expired
+        soon = [i for i in items if 0 <= i.days_left() <= EXPIRING_WITHIN_DAYS]
+        candidates = expired if expired else soon
         return candidates[0] if candidates else None
 
-    async def sync_scheduled_notification(show_feedback=False):
-        """Menjadwalkan notifikasi harian pada jam & menit yang diatur user."""
-        try:
-            await notifications.cancel(1)
-        except Exception:
-            pass
+    # Helper to schedule a single DAILY reminder slot (notif_id: 1 or 2)
+    async def _schedule_single_slot(notif_id, hour, minute, target):
+        now = datetime.now().astimezone()
+        scheduled_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if scheduled_dt <= now:
+            scheduled_dt += timedelta(days=1)
 
-        if not app_settings.get("notif_enabled", True):
+        title_text, sub_text = build_notification_copy(target)
+        
+        await notifications.schedule(
+            notif_id,
+            when=scheduled_dt,
+            title=f"{APP_NAME} · {title_text}",
+            body=sub_text,
+            payload=target.name,
+            options=high_priority_notif_options(),
+            match_components=ftn.DateTimeComponents.REPEAT_DAILY,
+            # Ubah ke EXACT_ALLOW_WHILE_IDLE
+            schedule_mode=ftn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE,
+        )
+        return scheduled_dt
+
+    # Schedule or cancel both daily notifications (IDs 1 and 2) for the most urgent item
+    async def sync_scheduled_notification(show_feedback=False):
+        for notif_id in (1, 2):
+            try:
+                await notifications.cancel(notif_id)
+            except Exception:
+                pass
+
+        enabled_1 = bool(app_settings.get("notif_enabled_1", True))
+        enabled_2 = bool(app_settings.get("notif_enabled_2", True))
+        if not enabled_1 and not enabled_2:
             return
 
-        if not notif_state["granted"]:
-            try:
-                notif_state["granted"] = await notifications.request_permissions()
-            except Exception:
-                notif_state["granted"] = False
-        if not notif_state["granted"]:
+        granted = await ensure_permission(prompt_if_unchecked=False)
+        if not granted:
             if show_feedback:
                 page.show_dialog(
-                    ft.SnackBar(ft.Text("Izin notifikasi HP ditolak. Cek Settings HP."))
+                    ft.SnackBar(
+                        ft.Text("Notification permission was denied. Check your phone's Settings.")
+                    )
                 )
             return
 
@@ -311,69 +344,70 @@ async def main(page: ft.Page):
         if target is None:
             if show_feedback:
                 page.show_dialog(
-                    ft.SnackBar(ft.Text("Minimal harus ada 1 bahan di kulkas."))
+                    ft.SnackBar(
+                        ft.Text("Nothing is expiring soon, so no reminder was scheduled.")
+                    )
                 )
             return
 
-        hour = int(app_settings.get("notif_hour", 8))
-        minute = int(app_settings.get("notif_minute", 0))
-
-        now = datetime.now().astimezone()
-        scheduled_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if scheduled_dt <= now:
-            scheduled_dt += timedelta(days=1)
-
-        title_text, sub_text = build_notification_copy(target)
-
-        sig_params = inspect.signature(notifications.schedule).parameters
-        sched_kwargs = {
-            "id": 1,
-            "title": f"EatMeFirst! · {title_text}",
-            "body": sub_text,
-            "payload": target.name,
-            "options": high_priority_notif_options(),
-        }
-        if "schedule_mode" in sig_params and hasattr(ftn, "AndroidScheduleMode"):
-            sched_kwargs["schedule_mode"] = ftn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE
-
-        for time_param in ("trigger_at", "when", "date_time", "schedule_time", "at", "time"):
-            if time_param in sig_params:
-                sched_kwargs[time_param] = scheduled_dt
-                break
+        scheduled_times = []
 
         try:
-            await notifications.schedule(**sched_kwargs)
+            if enabled_1:
+                dt1 = await _schedule_single_slot(
+                    1,
+                    int(app_settings.get("notif_hour_1", 8)),
+                    int(app_settings.get("notif_minute_1", 0)),
+                    target,
+                )
+                scheduled_times.append(dt1.strftime("%H:%M"))
+
+            if enabled_2:
+                dt2 = await _schedule_single_slot(
+                    2,
+                    int(app_settings.get("notif_hour_2", 18)),
+                    int(app_settings.get("notif_minute_2", 0)),
+                    target,
+                )
+                scheduled_times.append(dt2.strftime("%H:%M"))
+
             if show_feedback:
+                joined = ", ".join(scheduled_times)
                 page.show_dialog(
-                    ft.SnackBar(
-                        ft.Text(f"Tersimpan! Notif dijadwalkan pukul {scheduled_dt.strftime('%H:%M')}")
-                    )
+                    ft.SnackBar(ft.Text(f"Saved! Reminders scheduled for {joined}"))
                 )
         except Exception as ex:
+            print("Schedule failed:", ex)
             if show_feedback:
                 page.show_dialog(
-                    ft.SnackBar(ft.Text(f"Error schedule ({list(sig_params.keys())}): {ex}"))
+                    ft.SnackBar(ft.Text(f"Could not schedule the reminder: {ex}"))
                 )
 
+    # Send an immediate test notification
     async def send_test_notification():
-        if not notif_state["granted"]:
-            try:
-                notif_state["granted"] = await notifications.request_permissions()
-            except Exception:
-                notif_state["granted"] = False
-        if not notif_state["granted"]:
+        granted = await ensure_permission(prompt_if_unchecked=False)
+        if not granted:
+            page.show_dialog(
+                ft.SnackBar(
+                    ft.Text("Notification permission is off. Enable it in your phone's Settings.")
+                )
+            )
             return
 
         await ensure_notif_channel()
+        pending = await notifications.get_pending()
+        page.show_dialog(ft.SnackBar(ft.Text(f"Scheduled reminders: {len(pending)}")))
 
         target = get_most_urgent_item()
+        t1 = f"{int(app_settings.get('notif_hour_1', 8)):02d}:{int(app_settings.get('notif_minute_1', 0)):02d}"
+        t2 = f"{int(app_settings.get('notif_hour_2', 18)):02d}:{int(app_settings.get('notif_minute_2', 0)):02d}"
         if target is not None:
             title_text, sub_text = build_notification_copy(target)
-            title = f"EatMeFirst! · {title_text}"
+            title = f"{APP_NAME} · {title_text}"
             body = sub_text
         else:
-            title = "EatMeFirst! · Reminder Active"
-            body = f"Daily reminder set for {app_settings['notif_hour']:02d}:{app_settings['notif_minute']:02d}"
+            title = f"{APP_NAME} · Reminders Active"
+            body = f"Daily reminders set for {t1} and {t2}"
 
         try:
             await notifications.show(
@@ -383,21 +417,26 @@ async def main(page: ft.Page):
                 options=high_priority_notif_options(),
             )
         except Exception as ex:
-            print("Gagal mengirim test notifikasi:", ex)
+            print("Failed to send test notification:", ex)
+            page.show_dialog(
+                ft.SnackBar(ft.Text(f"Test notification error: {ex}"))
+            )
 
-    # ---------- fungsi bantu ----------
+    # Save fridge data to local storage
     def persist():
         try:
             storage.save(fridge)
         except OSError as ex:
-            print("Gagal menyimpan:", ex)
+            print("Failed to save:", ex)
 
+    # Remove an item when used or thrown away, then refresh UI and notification
     def mark_used(item):
         fridge.remove(item)
         persist()
         refresh()
         page.run_task(sync_scheduled_notification)
 
+    # Build a small pill badge for item status or days remaining
     def badge(label, bg, fg):
         return ft.Container(
             bgcolor=bg,
@@ -406,6 +445,7 @@ async def main(page: ft.Page):
             content=app_text(label, size=12, weight=ft.FontWeight.W_500, color=fg),
         )
 
+    # Build a compact list row for a single ingredient
     def item_row(item):
         days = item.days_left()
         _, bg, fg = status_style(days)
@@ -466,6 +506,7 @@ async def main(page: ft.Page):
             ),
         )
 
+    # Build the featured card for the top "Use ASAP" item
     def top_card(item):
         days = item.days_left()
         word, bg, fg = status_style(days)
@@ -529,6 +570,7 @@ async def main(page: ft.Page):
             ),
         )
 
+    # Display a centered placeholder message when a list is empty
     def empty_message(text):
         return ft.Container(
             padding=24,
@@ -536,61 +578,190 @@ async def main(page: ft.Page):
             content=app_text(text, size=14, color=TEXT_SECONDARY),
         )
 
-    # ---------- halaman / overlay pengaturan notifikasi ----------
+    # Expand or collapse the expired items summary card
+    def toggle_expired():
+        state["expired_open"] = not state["expired_open"]
+        refresh()
+
+    # Group multiple expired items into a collapsible card so "Use ASAP" stays visible
+    def expired_summary_card(expired_items):
+        n = len(expired_items)
+        is_open = state["expired_open"]
+        controls = [
+            ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, color=FAILURE, size=22),
+                    app_text(
+                        f"{n} items expired!",
+                        size=18,
+                        weight=ft.FontWeight.W_700,
+                        color=TEXT,
+                    ),
+                ],
+            ),
+            app_text(
+                "Throw them out before they affect the other items.",
+                size=14,
+                color=TEXT_SECONDARY,
+            ),
+            ft.Container(
+                height=44,
+                border_radius=14,
+                bgcolor=SURFACE,
+                border=ft.Border.all(1, FAILURE),
+                alignment=ft.Alignment.CENTER,
+                on_click=lambda e: toggle_expired(),
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=6,
+                    controls=[
+                        app_text(
+                            "Hide details" if is_open else "See details",
+                            size=14,
+                            weight=ft.FontWeight.W_600,
+                            color=TEXT,
+                        ),
+                        ft.Icon(
+                            ft.Icons.KEYBOARD_ARROW_UP if is_open else ft.Icons.KEYBOARD_ARROW_DOWN,
+                            color=FAILURE,
+                            size=20,
+                        ),
+                    ],
+                ),
+            ),
+        ]
+        if is_open:
+            controls.extend(item_row(it) for it in expired_items)
+        return ft.Container(
+            bgcolor="#F8E6E1",
+            border_radius=20,
+            padding=16,
+            content=ft.Column(spacing=10, controls=controls),
+        )
+
+    # Temporary values and controls for 2 daily reminder slots
     temp_settings = {
-        "enabled": app_settings["notif_enabled"],
-        "hour": app_settings["notif_hour"],
-        "minute": app_settings["notif_minute"],
+        "enabled_1": app_settings.get("notif_enabled_1", True),
+        "hour_1": app_settings.get("notif_hour_1", 8),
+        "minute_1": app_settings.get("notif_minute_1", 0),
+        "enabled_2": app_settings.get("notif_enabled_2", True),
+        "hour_2": app_settings.get("notif_hour_2", 18),
+        "minute_2": app_settings.get("notif_minute_2", 0),
     }
 
-    settings_time_label = app_text(
-        f"{temp_settings['hour']:02d}:{temp_settings['minute']:02d}",
-        size=28,
+    time_label_1 = app_text(
+        f"{temp_settings['hour_1']:02d}:{temp_settings['minute_1']:02d}",
+        size=22,
+        weight=ft.FontWeight.W_700,
+        color=TEXT,
+    )
+    time_label_2 = app_text(
+        f"{temp_settings['hour_2']:02d}:{temp_settings['minute_2']:02d}",
+        size=22,
         weight=ft.FontWeight.W_700,
         color=TEXT,
     )
     settings_status_label = app_text("", size=12, color=TEXT_SECONDARY)
 
     def update_settings_preview():
-        settings_time_label.value = f"{temp_settings['hour']:02d}:{temp_settings['minute']:02d}"
-        if temp_settings["enabled"]:
-            settings_status_label.value = (
-                f"Daily notification at {temp_settings['hour']:02d}:{temp_settings['minute']:02d}"
-            )
+        time_label_1.value = f"{temp_settings['hour_1']:02d}:{temp_settings['minute_1']:02d}"
+        time_label_2.value = f"{temp_settings['hour_2']:02d}:{temp_settings['minute_2']:02d}"
+        active = []
+        if temp_settings["enabled_1"]:
+            active.append(time_label_1.value)
+        if temp_settings["enabled_2"]:
+            active.append(time_label_2.value)
+        if active:
+            settings_status_label.value = f"Active reminders: {', '.join(active)}"
         else:
-            settings_status_label.value = "Daily notifications are turned off"
+            settings_status_label.value = "Both daily reminders are turned off"
 
-    notif_switch = ft.Switch(
-        value=temp_settings["enabled"],
+    switch_1 = ft.Switch(
+        value=temp_settings["enabled_1"],
         active_color=PRIMARY,
-        on_change=lambda e: on_toggle_notif(e.control.value),
+        on_change=lambda e: _toggle_slot(1, e.control.value),
+    )
+    switch_2 = ft.Switch(
+        value=temp_settings["enabled_2"],
+        active_color=PRIMARY,
+        on_change=lambda e: _toggle_slot(2, e.control.value),
     )
 
-    def on_toggle_notif(val):
-        temp_settings["enabled"] = bool(val)
+    def _toggle_slot(slot_num, val):
+        temp_settings[f"enabled_{slot_num}"] = bool(val)
         update_settings_preview()
         page.update()
 
-    def open_time_picker(e=None):
+    def open_time_picker(slot_num):
         def on_time_picked(ev):
             picked = ev.control.value
             if picked is not None:
-                temp_settings["hour"] = picked.hour
-                temp_settings["minute"] = picked.minute
+                temp_settings[f"hour_{slot_num}"] = picked.hour
+                temp_settings[f"minute_{slot_num}"] = picked.minute
                 update_settings_preview()
                 page.update()
 
         picker = ft.TimePicker(
-            value=time(hour=temp_settings["hour"], minute=temp_settings["minute"]),
+            value=time(
+                hour=temp_settings[f"hour_{slot_num}"],
+                minute=temp_settings[f"minute_{slot_num}"],
+            ),
             on_change=on_time_picked,
         )
         page.show_dialog(picker)
 
+    def _reminder_slot_card(label_title, time_lbl, sw_ctrl, slot_num):
+        return ft.Container(
+            bgcolor=SURFACE,
+            border_radius=16,
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Column(
+                        spacing=2,
+                        controls=[
+                            app_text(label_title, size=14, weight=ft.FontWeight.W_600, color=TEXT),
+                            time_lbl,
+                        ],
+                    ),
+                    ft.Row(
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Container(
+                                padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+                                border_radius=12,
+                                bgcolor=CHIP_BG,
+                                on_click=lambda e, s=slot_num: open_time_picker(s),
+                                content=ft.Row(
+                                    spacing=4,
+                                    controls=[
+                                        ft.Icon(ft.Icons.ACCESS_TIME, size=16, color=PRIMARY),
+                                        app_text("Time", size=13, weight=ft.FontWeight.W_600, color=PRIMARY),
+                                    ],
+                                ),
+                            ),
+                            sw_ctrl,
+                        ],
+                    ),
+                ],
+            ),
+        )
+
     def open_settings():
-        temp_settings["enabled"] = app_settings["notif_enabled"]
-        temp_settings["hour"] = app_settings["notif_hour"]
-        temp_settings["minute"] = app_settings["notif_minute"]
-        notif_switch.value = temp_settings["enabled"]
+        temp_settings["enabled_1"] = app_settings.get("notif_enabled_1", True)
+        temp_settings["hour_1"] = app_settings.get("notif_hour_1", 8)
+        temp_settings["minute_1"] = app_settings.get("notif_minute_1", 0)
+        temp_settings["enabled_2"] = app_settings.get("notif_enabled_2", True)
+        temp_settings["hour_2"] = app_settings.get("notif_hour_2", 18)
+        temp_settings["minute_2"] = app_settings.get("notif_minute_2", 0)
+        switch_1.value = temp_settings["enabled_1"]
+        switch_2.value = temp_settings["enabled_2"]
         update_settings_preview()
         settings_sheet.visible = True
         page.update()
@@ -600,9 +771,16 @@ async def main(page: ft.Page):
         page.update()
 
     def save_settings_action():
-        app_settings["notif_enabled"] = temp_settings["enabled"]
-        app_settings["notif_hour"] = temp_settings["hour"]
-        app_settings["notif_minute"] = temp_settings["minute"]
+        app_settings.update(
+            {
+                "notif_enabled_1": temp_settings["enabled_1"],
+                "notif_hour_1": temp_settings["hour_1"],
+                "notif_minute_1": temp_settings["minute_1"],
+                "notif_enabled_2": temp_settings["enabled_2"],
+                "notif_hour_2": temp_settings["hour_2"],
+                "notif_minute_2": temp_settings["minute_2"],
+            }
+        )
         storage.save_settings(app_settings)
         close_settings()
         page.run_task(sync_scheduled_notification, True)
@@ -624,7 +802,7 @@ async def main(page: ft.Page):
                     padding=20,
                     content=ft.Column(
                         tight=True,
-                        spacing=14,
+                        spacing=12,
                         controls=[
                             ft.Row(
                                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -643,74 +821,9 @@ async def main(page: ft.Page):
                                     ),
                                 ],
                             ),
-                            ft.Container(
-                                bgcolor=SURFACE,
-                                border_radius=16,
-                                padding=ft.Padding.symmetric(horizontal=16, vertical=12),
-                                content=ft.Row(
-                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                    controls=[
-                                        ft.Column(
-                                            spacing=2,
-                                            controls=[
-                                                app_text(
-                                                    "Daily reminder",
-                                                    size=16,
-                                                    weight=ft.FontWeight.W_600,
-                                                    color=TEXT,
-                                                ),
-                                                settings_status_label,
-                                            ],
-                                        ),
-                                        notif_switch,
-                                    ],
-                                ),
-                            ),
-                            ft.Container(
-                                bgcolor=SURFACE,
-                                border_radius=16,
-                                padding=16,
-                                on_click=open_time_picker,
-                                content=ft.Row(
-                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                    controls=[
-                                        ft.Column(
-                                            spacing=2,
-                                            controls=[
-                                                app_text(
-                                                    "Reminder time",
-                                                    size=12,
-                                                    color=TEXT_SECONDARY,
-                                                ),
-                                                settings_time_label,
-                                            ],
-                                        ),
-                                        ft.Container(
-                                            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
-                                            border_radius=12,
-                                            bgcolor=CHIP_BG,
-                                            content=ft.Row(
-                                                spacing=6,
-                                                controls=[
-                                                    ft.Icon(
-                                                        ft.Icons.ACCESS_TIME,
-                                                        size=18,
-                                                        color=PRIMARY,
-                                                    ),
-                                                    app_text(
-                                                        "Change",
-                                                        size=14,
-                                                        weight=ft.FontWeight.W_600,
-                                                        color=PRIMARY,
-                                                    ),
-                                                ],
-                                            ),
-                                        ),
-                                    ],
-                                ),
-                            ),
+                            settings_status_label,
+                            _reminder_slot_card("Reminder 1", time_label_1, switch_1, 1),
+                            _reminder_slot_card("Reminder 2", time_label_2, switch_2, 2),
                             ft.Container(
                                 height=44,
                                 border_radius=14,
@@ -744,7 +857,7 @@ async def main(page: ft.Page):
         ),
     )
 
-    # ---------- header, daftar, navbar ----------
+    # Build top header, scrollable list area, category filter chips, and floating navbar
     header_text = app_text("Expiring", size=24, weight=ft.FontWeight.W_700, color=TEXT)
     settings_button = ft.Container(
         width=40,
@@ -771,12 +884,14 @@ async def main(page: ft.Page):
     expiring_label = app_text("Expiring", size=16, weight=ft.FontWeight.W_600, color=ft.Colors.WHITE)
     fridge_label = app_text("My Fridge", size=16, weight=ft.FontWeight.W_600, color=TEXT)
 
+    # Switch between Expiring and My Fridge tabs
     def switch_tab(name):
         state["tab"] = name
         if name != "fridge":
             state["fridge_category"] = None
         refresh()
 
+    # Filter My Fridge items by selected category
     def toggle_fridge_category(cat_name):
         state["fridge_category"] = cat_name
         refresh()
@@ -797,6 +912,7 @@ async def main(page: ft.Page):
         filter_chips[opt] = (chip, txt)
         filter_row.controls.append(chip)
 
+    # Highlight the active category filter chip
     def sync_filter_chips():
         selected = state["fridge_category"]
         for opt, (chip, txt) in filter_chips.items():
@@ -888,10 +1004,11 @@ async def main(page: ft.Page):
         content=navbar,
     )
 
-    # ---------- form tambah bahan ----------
+    # Add ingredient form controls with dates before today disabled
     chips = {}
     add_date = DateStepper(page, min_date=date.today())
 
+    # Select category and prefill default shelf-life expiry date
     def select_category(name):
         state["category"] = name
         for n, chip in chips.items():
@@ -915,11 +1032,13 @@ async def main(page: ft.Page):
     error_text = app_text("", size=12, color=FAILURE)
     error_text.visible = False
 
+    # Show validation error inside the add ingredient form
     def show_error(message):
         error_text.value = message
         error_text.visible = True
         page.update()
 
+    # Validate inputs, create item, save to storage, and refresh UI
     def on_add():
         name = (name_field.value or "").strip()
         category = state["category"]
@@ -931,13 +1050,8 @@ async def main(page: ft.Page):
             return
 
         today = date.today()
-        expiry = add_date.value
-
-        cls = CATEGORIES[category]
-        if cls is Dairy:
-            item = Dairy(name, printed_expiry=expiry, added_on=today)
-        else:
-            item = cls(name, added_on=today, shelf_days=(expiry - today).days)
+        expiry = max(add_date.value, today)
+        item = _build_item(category, name, today, expiry)
 
         fridge.add(item)
         persist()
@@ -1013,6 +1127,7 @@ async def main(page: ft.Page):
         ),
     )
 
+    # Reset and open the add ingredient sheet with today as the earliest allowed date
     def open_sheet():
         name_field.value = ""
         error_text.visible = False
@@ -1026,46 +1141,97 @@ async def main(page: ft.Page):
         sheet.visible = True
         page.update()
 
+    # Hide the add ingredient sheet
     def close_sheet():
         sheet.visible = False
         page.update()
 
-    # ---------- form edit tanggal kedaluwarsa ----------
-    edit_title = app_text("", size=22, weight=ft.FontWeight.W_600, color=TEXT)
-    edit_info = app_text("", size=12, color=TEXT_SECONDARY)
-    edit_date = DateStepper(page)
+    # Edit ingredient form controls: category chips, name field, and expiry date stepper
+    edit_state = {"category": None}
+    edit_chips = {}
+    edit_name_field = ft.TextField(label="Name", bgcolor=SURFACE, border_radius=12)
+    edit_date = DateStepper(page, min_date=date.today())
     edit_error = app_text("", size=12, color=FAILURE)
     edit_error.visible = False
 
+    def select_edit_category(name):
+        edit_state["category"] = name
+        for n, chip in edit_chips.items():
+            chosen = n == name
+            chip.bgcolor = PRIMARY if chosen else CHIP_BG
+            chip.content.color = ft.Colors.WHITE if chosen else TEXT
+        page.update()
+
+    for cat_name in CATEGORIES:
+        edit_chips[cat_name] = ft.Container(
+            bgcolor=CHIP_BG,
+            border_radius=18,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+            on_click=lambda e, n=cat_name: select_edit_category(n),
+            content=app_text(cat_name, size=14, weight=ft.FontWeight.W_500, color=TEXT),
+        )
+
+    # Show validation error inside the edit sheet
     def show_edit_error(message):
         edit_error.value = message
         edit_error.visible = True
         page.update()
 
+    # Open the edit sheet for the tapped ingredient
     def open_edit(item):
         state["editing"] = item
-        edit_title.value = item.name
-        edit_info.value = item.category
+        edit_name_field.value = item.name
         edit_error.visible = False
         edit_date.min_date = item.added_on
         edit_date.set_value(item.expires_on())
+        edit_state["category"] = item.category
+        for n, chip in edit_chips.items():
+            chosen = n == item.category
+            chip.bgcolor = PRIMARY if chosen else CHIP_BG
+            chip.content.color = ft.Colors.WHITE if chosen else TEXT
         edit_sheet.visible = True
         page.update()
 
+    # Hide the edit sheet and clear active item
     def close_edit():
         edit_sheet.visible = False
         state["editing"] = None
         page.update()
 
+    # Save updated category, name, and expiry date, then reschedule notification
     def on_save_edit():
         item = state["editing"]
         if item is None:
             return
+        new_name = (edit_name_field.value or "").strip()
+        new_category = edit_state["category"]
+        if not new_name:
+            show_edit_error("Please enter a name.")
+            return
+        if new_category is None:
+            show_edit_error("Please choose a category.")
+            return
+        if edit_date.value < item.added_on:
+            show_edit_error("Expiry date cannot be before the date added.")
+            return
+
         try:
-            item.set_expiry(edit_date.value)
+            if new_category == item.category:
+                item.rename(new_name)
+                item.set_expiry(edit_date.value)
+            else:
+                replacement = _build_item(
+                    new_category,
+                    new_name,
+                    item.added_on,
+                    edit_date.value,
+                )
+                fridge.remove(item)
+                fridge.add(replacement)
         except ValueError as ex:
             show_edit_error(str(ex))
             return
+
         persist()
         close_edit()
         refresh()
@@ -1089,14 +1255,17 @@ async def main(page: ft.Page):
                     content=ft.Column(
                         tight=True,
                         spacing=12,
+                        scroll=ft.ScrollMode.AUTO,
                         controls=[
                             ft.Row(
                                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 controls=[
-                                    ft.Column(
-                                        spacing=2,
-                                        controls=[edit_title, edit_info],
+                                    app_text(
+                                        "Edit ingredient",
+                                        size=22,
+                                        weight=ft.FontWeight.W_600,
+                                        color=TEXT,
                                     ),
                                     ft.IconButton(
                                         icon=ft.Icons.CLOSE,
@@ -1105,6 +1274,14 @@ async def main(page: ft.Page):
                                     ),
                                 ],
                             ),
+                            app_text("Category", size=12, color=TEXT_SECONDARY),
+                            ft.Row(
+                                controls=list(edit_chips.values()),
+                                wrap=True,
+                                spacing=8,
+                                run_spacing=8,
+                            ),
+                            edit_name_field,
                             app_text("Expiry date", size=12, color=TEXT_SECONDARY),
                             edit_date.control,
                             edit_error,
@@ -1128,7 +1305,7 @@ async def main(page: ft.Page):
         ),
     )
 
-    # ---------- menggambar ulang layar dari data ----------
+    # Redraw the active tab content from current fridge items
     def refresh():
         items = fridge.eat_first()
 
@@ -1137,16 +1314,12 @@ async def main(page: ft.Page):
             header_text.value = "Expiring"
             soon = [i for i in items if 0 <= i.days_left() <= EXPIRING_WITHIN_DAYS]
             expired = [i for i in items if i.days_left() < 0]
+            if len(expired) < 2:
+                state["expired_open"] = False
 
             if not soon and not expired:
                 list_column.controls.append(empty_message("Nothing is expiring soon."))
             else:
-                if soon:
-                    list_column.controls.append(
-                        app_text("Use ASAP", size=16, weight=ft.FontWeight.W_600, color=TEXT)
-                    )
-                    list_column.controls.append(top_card(soon[0]))
-
                 if expired:
                     list_column.controls.append(
                         app_text(
@@ -1156,8 +1329,16 @@ async def main(page: ft.Page):
                             color=TEXT,
                         )
                     )
-                    for it in expired:
-                        list_column.controls.append(item_row(it))
+                    if len(expired) == 1:
+                        list_column.controls.append(item_row(expired[0]))
+                    else:
+                        list_column.controls.append(expired_summary_card(expired))
+
+                if soon:
+                    list_column.controls.append(
+                        app_text("Use ASAP", size=16, weight=ft.FontWeight.W_600, color=TEXT)
+                    )
+                    list_column.controls.append(top_card(soon[0]))
 
                 if len(soon) > 1:
                     list_column.controls.append(
@@ -1207,6 +1388,7 @@ async def main(page: ft.Page):
         fridge_label.color = TEXT if on_expiring else ft.Colors.WHITE
         page.update()
 
+    # Stack main scroll view, floating navbar, and modal sheets inside SafeArea
     root = ft.Stack(
         expand=True,
         controls=[
@@ -1219,7 +1401,12 @@ async def main(page: ft.Page):
     )
     page.add(ft.SafeArea(root, expand=True))
     refresh()
+
+    # Ask permission only after the UI is visible, so the screen is not blank
+    if await ensure_permission(prompt_if_unchecked=True):
+        await ensure_notif_channel()
     page.run_task(sync_scheduled_notification)
 
 
+# Run the Flet app with local assets directory
 ft.run(main, assets_dir="assets")
