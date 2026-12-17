@@ -326,7 +326,7 @@ async def main(page: ft.Page):
             body=sub_text,
             payload=target.name,
             options=high_priority_notif_options(),
-            match_components=ftn.DateTimeComponents.REPEAT_DAILY,
+            match_components=ftn.DateTimeComponents.TIME,
             schedule_mode=schedule_mode,
         )
         return scheduled_dt
