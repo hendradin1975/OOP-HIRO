@@ -759,7 +759,13 @@ async def main(page: ft.Page):
 
     # Save the device address right away and try one sync, so the user sees the result
     def connect_device_now():
-        app_settings["device_host"] = (device_host_field.value or "").strip()
+        host = (device_host_field.value or "").strip()
+        if not host:
+            # sync_device() skips an empty address, so "Connecting..." would never clear
+            set_device_status("Type the address shown on the device's screen first.", False)
+            page.update()
+            return
+        app_settings["device_host"] = host
         app_settings["device_enabled"] = True
         device_switch.value = True
         storage.save_settings(app_settings)
