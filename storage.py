@@ -42,6 +42,8 @@ def _ensure_settings_columns(conn: sqlite3.Connection) -> None:
         "notif_enabled_2": "INTEGER NOT NULL DEFAULT 1",
         "notif_hour_2": "INTEGER NOT NULL DEFAULT 18",
         "notif_minute_2": "INTEGER NOT NULL DEFAULT 0",
+        "device_enabled": "INTEGER NOT NULL DEFAULT 0",
+        "device_host": "TEXT NOT NULL DEFAULT ''",
     }
     for col_name, col_def in migrations.items():
         if col_name not in cols:
@@ -96,7 +98,9 @@ def init_db() -> None:
                 notif_minute_1 INTEGER NOT NULL DEFAULT 0,
                 notif_enabled_2 INTEGER NOT NULL DEFAULT 1,
                 notif_hour_2 INTEGER NOT NULL DEFAULT 18,
-                notif_minute_2 INTEGER NOT NULL DEFAULT 0
+                notif_minute_2 INTEGER NOT NULL DEFAULT 0,
+                device_enabled INTEGER NOT NULL DEFAULT 0,
+                device_host TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -189,24 +193,30 @@ def save_settings(settings: dict) -> None:
     h2 = int(settings.get("notif_hour_2", 18))
     m2 = int(settings.get("notif_minute_2", 0))
 
+    dev_on = 1 if settings.get("device_enabled", False) else 0
+    dev_host = str(settings.get("device_host", "") or "").strip()
+
     with _connect() as conn:
         conn.execute(
             """
             INSERT INTO settings (
                 id,
                 notif_enabled_1, notif_hour_1, notif_minute_1,
-                notif_enabled_2, notif_hour_2, notif_minute_2
+                notif_enabled_2, notif_hour_2, notif_minute_2,
+                device_enabled, device_host
             )
-            VALUES (1, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 notif_enabled_1 = excluded.notif_enabled_1,
                 notif_hour_1 = excluded.notif_hour_1,
                 notif_minute_1 = excluded.notif_minute_1,
                 notif_enabled_2 = excluded.notif_enabled_2,
                 notif_hour_2 = excluded.notif_hour_2,
-                notif_minute_2 = excluded.notif_minute_2
+                notif_minute_2 = excluded.notif_minute_2,
+                device_enabled = excluded.device_enabled,
+                device_host = excluded.device_host
             """,
-            (e1, h1, m1, e2, h2, m2),
+            (e1, h1, m1, e2, h2, m2, dev_on, dev_host),
         )
         conn.commit()
 
@@ -219,6 +229,8 @@ def load_settings() -> dict:
         "notif_enabled_2": True,
         "notif_hour_2": 18,
         "notif_minute_2": 0,
+        "device_enabled": False,
+        "device_host": "",
     }
     init_db()
     try:
@@ -227,7 +239,8 @@ def load_settings() -> dict:
                 """
                 SELECT
                     notif_enabled_1, notif_hour_1, notif_minute_1,
-                    notif_enabled_2, notif_hour_2, notif_minute_2
+                    notif_enabled_2, notif_hour_2, notif_minute_2,
+                    device_enabled, device_host
                 FROM settings
                 WHERE id = 1
                 """
@@ -242,6 +255,8 @@ def load_settings() -> dict:
             "notif_enabled_2": bool(row["notif_enabled_2"]),
             "notif_hour_2": int(row["notif_hour_2"]),
             "notif_minute_2": int(row["notif_minute_2"]),
+            "device_enabled": bool(row["device_enabled"]),
+            "device_host": row["device_host"] or "",
         }
     except (sqlite3.Error, ValueError, TypeError) as ex:
         print("Failed to load settings from SQLite:", ex)

@@ -1,8 +1,10 @@
 # Import standard utilities, Flet UI, and notification plugin
+import asyncio
 from datetime import date, datetime, time, timedelta
 import flet as ft
 import flet_notifications as ftn
 import storage
+from device_link import DeviceError, FridgeDevice, apply_used, item_to_device
 from models import CATEGORIES, Dairy
 
 # Define app identity, color palette, alert window, and notification channel ID
@@ -19,6 +21,7 @@ FAILURE = "#E5484D"
 
 EXPIRING_WITHIN_DAYS = 7
 CHANNEL_ID = "eatwise_urgent_v1"
+DEVICE_SYNC_SECONDS = 5  # how often the app talks to the ESP32 fridge device
 
 # Format remaining days into a short readable label
 def days_text(days):
@@ -455,6 +458,58 @@ async def main(page: ft.Page):
         persist()
         refresh()
         page.run_task(sync_scheduled_notification)
+        page.run_task(sync_device)
+
+    # ---- ESP32 fridge device over Wi-Fi (logic lives in device_link.py) ----
+    device_state = {"busy": False, "status": "Not connected", "ok": False}
+
+    def set_device_status(text, ok):
+        device_state["status"] = text
+        device_state["ok"] = ok
+        device_status_label.value = text
+        device_status_label.color = PRIMARY if ok else TEXT_SECONDARY
+        device_dot.bgcolor = PRIMARY if ok else FAILURE
+
+    # Two-way sync: foods marked used on the device leave the app, then the
+    # app sends its whole list so the device shows the same foods.
+    async def sync_device(show_feedback=False):
+        host = app_settings.get("device_host", "")
+        if not app_settings.get("device_enabled") or not host:
+            return
+        if device_state["busy"]:
+            return
+        device_state["busy"] = True
+        link = FridgeDevice(host)
+        try:
+            remote = await asyncio.to_thread(link.fetch_state)
+            removed, ack = apply_used(fridge, remote.get("used", []))
+            if removed:
+                persist()
+                refresh()
+                page.run_task(sync_scheduled_notification)
+            payload = [
+                item_to_device(i, EXPIRING_WITHIN_DAYS) for i in fridge.all_items()
+            ]
+            await asyncio.to_thread(link.push_items, payload, ack)
+            now_text = datetime.now().strftime("%H:%M:%S")
+            set_device_status(f"Connected to {link.host} (synced {now_text})", True)
+            if removed:
+                names = ", ".join(i.name for i in removed)
+                page.show_dialog(ft.SnackBar(ft.Text(f"Used on the fridge device: {names}")))
+            elif show_feedback:
+                page.show_dialog(ft.SnackBar(ft.Text("Fridge device synced.")))
+        except DeviceError as ex:
+            set_device_status(str(ex), False)
+            if show_feedback:
+                page.show_dialog(ft.SnackBar(ft.Text(f"Fridge device: {ex}")))
+        finally:
+            device_state["busy"] = False
+        page.update()
+
+    async def device_sync_loop():
+        while True:
+            await sync_device()
+            await asyncio.sleep(DEVICE_SYNC_SECONDS)
 
     # Build a small pill badge for item status or days remaining
     def badge(label, bg, fg):
@@ -686,6 +741,66 @@ async def main(page: ft.Page):
     )
     settings_status_label = app_text("", size=12, color=TEXT_SECONDARY)
 
+    device_host_field = ft.TextField(
+        label="Device address (shown on its screen)",
+        hint_text="e.g. 192.168.43.50",
+        value=app_settings.get("device_host", ""),
+        bgcolor=SURFACE,
+        border_radius=12,
+        dense=True,
+        keyboard_type=ft.KeyboardType.URL,
+    )
+    device_switch = ft.Switch(
+        value=app_settings.get("device_enabled", False),
+        active_color=PRIMARY,
+    )
+    device_status_label = app_text("Not connected", size=12, color=TEXT_SECONDARY)
+    device_dot = ft.Container(width=10, height=10, border_radius=5, bgcolor=FAILURE)
+
+    # Save the device address right away and try one sync, so the user sees the result
+    def connect_device_now():
+        app_settings["device_host"] = (device_host_field.value or "").strip()
+        app_settings["device_enabled"] = True
+        device_switch.value = True
+        storage.save_settings(app_settings)
+        set_device_status("Connecting...", False)
+        page.update()
+        page.run_task(sync_device, True)
+
+    def _device_card():
+        return ft.Container(
+            bgcolor=SURFACE,
+            border_radius=16,
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            content=ft.Column(
+                spacing=8,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            app_text("Fridge device (Wi-Fi)", size=14, weight=ft.FontWeight.W_600, color=TEXT),
+                            device_switch,
+                        ],
+                    ),
+                    device_host_field,
+                    ft.Row(
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[device_dot, ft.Container(expand=True, content=device_status_label)],
+                    ),
+                    ft.Container(
+                        height=40,
+                        border_radius=12,
+                        bgcolor=CHIP_BG,
+                        alignment=ft.Alignment.CENTER,
+                        on_click=lambda e: connect_device_now(),
+                        content=app_text("Connect and sync now", size=13, weight=ft.FontWeight.W_600, color=PRIMARY),
+                    ),
+                ],
+            ),
+        )
+
     def update_settings_preview():
         time_label_1.value = f"{temp_settings['hour_1']:02d}:{temp_settings['minute_1']:02d}"
         time_label_2.value = f"{temp_settings['hour_2']:02d}:{temp_settings['minute_2']:02d}"
@@ -782,6 +897,8 @@ async def main(page: ft.Page):
         temp_settings["minute_2"] = app_settings.get("notif_minute_2", 0)
         switch_1.value = temp_settings["enabled_1"]
         switch_2.value = temp_settings["enabled_2"]
+        device_host_field.value = app_settings.get("device_host", "")
+        device_switch.value = app_settings.get("device_enabled", False)
         update_settings_preview()
         settings_sheet.visible = True
         page.update()
@@ -799,11 +916,14 @@ async def main(page: ft.Page):
                 "notif_enabled_2": temp_settings["enabled_2"],
                 "notif_hour_2": temp_settings["hour_2"],
                 "notif_minute_2": temp_settings["minute_2"],
+                "device_host": (device_host_field.value or "").strip(),
+                "device_enabled": bool(device_switch.value),
             }
         )
         storage.save_settings(app_settings)
         close_settings()
         page.run_task(sync_scheduled_notification, True)
+        page.run_task(sync_device)
 
     settings_sheet = ft.Container(
         visible=False,
@@ -823,13 +943,14 @@ async def main(page: ft.Page):
                     content=ft.Column(
                         tight=True,
                         spacing=12,
+                        scroll=ft.ScrollMode.AUTO,
                         controls=[
                             ft.Row(
                                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 controls=[
                                     app_text(
-                                        "Notification Settings",
+                                        "Settings",
                                         size=22,
                                         weight=ft.FontWeight.W_600,
                                         color=TEXT,
@@ -844,6 +965,7 @@ async def main(page: ft.Page):
                             settings_status_label,
                             _reminder_slot_card("Reminder 1", time_label_1, switch_1, 1),
                             _reminder_slot_card("Reminder 2", time_label_2, switch_2, 2),
+                            _device_card(),
                             ft.Container(
                                 height=44,
                                 border_radius=14,
@@ -885,7 +1007,7 @@ async def main(page: ft.Page):
         border_radius=12,
         bgcolor=SURFACE,
         alignment=ft.Alignment.CENTER,
-        tooltip="Notification settings",
+        tooltip="Settings",
         on_click=lambda e: open_settings(),
         content=ft.Image(
             src="logo_settings.png",
@@ -1078,6 +1200,7 @@ async def main(page: ft.Page):
         close_sheet()
         refresh()
         page.run_task(sync_scheduled_notification)
+        page.run_task(sync_device)
 
     sheet = ft.Container(
         visible=False,
@@ -1256,6 +1379,7 @@ async def main(page: ft.Page):
         close_edit()
         refresh()
         page.run_task(sync_scheduled_notification)
+        page.run_task(sync_device)
 
     edit_sheet = ft.Container(
         visible=False,
@@ -1426,6 +1550,7 @@ async def main(page: ft.Page):
     if await ensure_permission(prompt_if_unchecked=True):
         await ensure_notif_channel()
     page.run_task(sync_scheduled_notification)
+    page.run_task(device_sync_loop)
 
 
 # Run the Flet app with local assets directory
