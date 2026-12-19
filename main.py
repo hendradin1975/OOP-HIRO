@@ -20,6 +20,10 @@ WARNING = "#F59E0B"
 FAILURE = "#E5484D"
 
 EXPIRING_WITHIN_DAYS = 7
+# The ESP32 beeps on door open only when the top food has this many days left or
+# fewer. Kept shorter than the 7-day Expiring tab so the buzzer stays rare and
+# meaningful (avoids alarm fatigue); the tab, LED and phone still warn earlier.
+BUZZER_REMIND_DAYS = 2
 CHANNEL_ID = "eatwise_urgent_v1"
 DEVICE_SYNC_SECONDS = 5  # how often the app talks to the ESP32 fridge device
 
@@ -488,7 +492,7 @@ async def main(page: ft.Page):
                 refresh()
                 page.run_task(sync_scheduled_notification)
             payload = [
-                item_to_device(i, EXPIRING_WITHIN_DAYS) for i in fridge.all_items()
+                item_to_device(i, BUZZER_REMIND_DAYS) for i in fridge.all_items()
             ]
             await asyncio.to_thread(link.push_items, payload, ack)
             now_text = datetime.now().strftime("%H:%M:%S")
