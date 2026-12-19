@@ -746,7 +746,7 @@ async def main(page: ft.Page):
         hint_text="e.g. 192.168.43.50",
         value=app_settings.get("device_host", ""),
         bgcolor=SURFACE,
-        border_radius=12,
+        border=ft.OutlineInputBorder(border_radius=12),
         dense=True,
         keyboard_type=ft.KeyboardType.URL,
     )
@@ -1170,7 +1170,9 @@ async def main(page: ft.Page):
             content=app_text(cat_name, size=14, weight=ft.FontWeight.W_500, color=TEXT),
         )
 
-    name_field = ft.TextField(label="Name", bgcolor=SURFACE, border_radius=12)
+    name_field = ft.TextField(
+        label="Name", bgcolor=SURFACE, border=ft.OutlineInputBorder(border_radius=12)
+    )
     error_text = app_text("", size=12, color=FAILURE)
     error_text.visible = False
 
@@ -1292,7 +1294,9 @@ async def main(page: ft.Page):
     # Edit ingredient form controls: category chips, name field, and expiry date stepper
     edit_state = {"category": None}
     edit_chips = {}
-    edit_name_field = ft.TextField(label="Name", bgcolor=SURFACE, border_radius=12)
+    edit_name_field = ft.TextField(
+        label="Name", bgcolor=SURFACE, border=ft.OutlineInputBorder(border_radius=12)
+    )
     edit_date = DateStepper(page, min_date=date.today())
     edit_error = app_text("", size=12, color=FAILURE)
     edit_error.visible = False
