@@ -5,3 +5,6 @@ __pycache__/
 *.apk
 .flet/
 .dart_tool/
+
+# Local app database (each person keeps their own)
+eatwise.db
